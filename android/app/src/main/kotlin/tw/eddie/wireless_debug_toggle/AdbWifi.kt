@@ -21,6 +21,9 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.concurrent.Executors
 
 /** 讀寫開發者模式／無線偵錯的系統設定 */
 object AdbWifi {
@@ -113,6 +116,51 @@ object AdbWifiMonitor {
     private val services = HashMap<String, Pair<String, Int>>()
     private val resolveQueue = ArrayDeque<NsdServiceInfo>()
     private var resolving = false
+    private var resolveTimeout: Runnable? = null
+    // API 34+ 使用 ServiceInfoCallback，避免舊版 resolveService 網路切換時永久無回應卡死
+    private val infoCallbacks = HashMap<String, NsdManager.ServiceInfoCallback>()
+    private val io = Executors.newSingleThreadExecutor()
+    private var lastAdbEnabled: Boolean? = null
+
+    // 看門狗：adbd 換 Port 時 mDNS 不一定會送出 lost/updated 事件（HyperOS 常見），
+    // 所以定期探測目前顯示的 Port，關閉了就重新掃描；掃不到 Port 時也定期重掃。
+    private const val WATCHDOG_MS = 8000L
+    private const val RESCAN_MIN_MS = 15000L
+    private var lastRescan = 0L
+    // 只有曾經成功連上本機 adbd Port，才把「連不上」當成 Port 已失效（避免 SELinux 擋探測時誤判）
+    @Volatile private var probeWorks = false
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (refs == 0) return
+            main.postDelayed(this, WATCHDOG_MS)
+            if (AdbWifi.isEnabled(app) != true || ip == null) return
+            val cur = port
+            if (cur == null) {
+                rescanThrottled()
+                return
+            }
+            io.execute {
+                val alive = isLocalPortOpen(cur)
+                if (alive) {
+                    probeWorks = true
+                } else if (probeWorks) {
+                    main.post {
+                        // 舊 Port 已關閉：立刻丟掉，避免繼續顯示錯的 Port
+                        synchronized(services) { services.values.removeAll { it.second == cur } }
+                        notifyChanged()
+                        rescanThrottled(force = true)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun rescanThrottled(force: Boolean = false) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!force && now - lastRescan < RESCAN_MIN_MS) return
+        lastRescan = now
+        restartDiscovery()
+    }
 
     /** 只取本機 IP 的服務，避免顯示到同網段其他手機的 Port */
     val port: Int?
@@ -154,10 +202,27 @@ object AdbWifiMonitor {
     private fun notifyChanged() = main.post { listeners.toList().forEach { it() } }
 
     private fun start() {
+        lastAdbEnabled = AdbWifi.isEnabled(app)
         registerNetwork()
         startDiscovery()
         val obs = object : ContentObserver(main) {
             override fun onChange(selfChange: Boolean) {
+                val nowEnabled = AdbWifi.isEnabled(app)
+                val changed = nowEnabled != lastAdbEnabled
+                lastAdbEnabled = nowEnabled
+                if (changed) {
+                    if (nowEnabled == true) {
+                        // 無線偵錯剛打開時，adbd 需要短暫時間啟動並廣播 mDNS
+                        restartDiscovery()
+                        main.postDelayed({
+                            if (refs > 0 && AdbWifi.isEnabled(app) == true && port == null) {
+                                restartDiscovery()
+                            }
+                        }, 1500)
+                    } else {
+                        synchronized(services) { services.clear() }
+                    }
+                }
                 notifyChanged()
             }
         }
@@ -173,9 +238,12 @@ object AdbWifiMonitor {
         }
         app.registerReceiver(rcv, IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION), Context.RECEIVER_NOT_EXPORTED)
         wifiReceiver = rcv
+        main.removeCallbacks(watchdog)
+        main.postDelayed(watchdog, WATCHDOG_MS)
     }
 
     private fun stop() {
+        main.removeCallbacks(watchdog)
         observer?.let { app.contentResolver.unregisterContentObserver(it) }
         observer = null
         wifiReceiver?.let { runCatching { app.unregisterReceiver(it) } }
@@ -197,13 +265,20 @@ object AdbWifiMonitor {
             }
 
             override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) {
-                ip = lp.linkAddresses.map { it.address }.firstOrNull { it is Inet4Address }?.hostAddress
+                val newIp = lp.linkAddresses.map { it.address }.firstOrNull { it is Inet4Address }?.hostAddress
+                val ipChanged = newIp != ip
+                ip = newIp
+                if (ipChanged && newIp != null) {
+                    // 切換網路或重新取得 IP 時重啟 mDNS，避免舊網路的解析回呼卡死
+                    restartDiscovery()
+                }
                 notifyChanged()
             }
 
             override fun onLost(network: Network) {
                 ssid = null
                 ip = null
+                synchronized(services) { services.clear() }
                 notifyChanged()
             }
         }
@@ -233,12 +308,34 @@ object AdbWifiMonitor {
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
 
             override fun onServiceFound(info: NsdServiceInfo) {
-                synchronized(resolveQueue) { resolveQueue.addLast(info) }
-                resolveNext()
+                if (Build.VERSION.SDK_INT >= 34) {
+                    registerInfoCallback(info)
+                } else {
+                    synchronized(resolveQueue) { resolveQueue.addLast(info) }
+                    resolveNext()
+                }
             }
 
             override fun onServiceLost(info: NsdServiceInfo) {
-                synchronized(services) { services.remove(info.serviceName) }
+                val name = info.serviceName
+                val existing = synchronized(services) { services[name] }
+                if (existing != null && AdbWifi.isEnabled(app) == true) {
+                    // mDNS TTL 到期常會誤觸 onServiceLost，先探測本機 Port 是否仍在監聽
+                    io.execute {
+                        val alive = isLocalPortOpen(existing.second)
+                        if (alive) probeWorks = true
+                        if (!alive) {
+                            synchronized(services) {
+                                if (services[name] == existing) services.remove(name)
+                            }
+                            unregisterInfoCallback(name)
+                            notifyChanged()
+                        }
+                    }
+                    return
+                }
+                synchronized(services) { services.remove(name) }
+                unregisterInfoCallback(name)
                 notifyChanged()
             }
         }
@@ -247,42 +344,110 @@ object AdbWifiMonitor {
             .discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
     }
 
+    private fun isLocalPortOpen(port: Int): Boolean = try {
+        Socket().use { s ->
+            s.connect(InetSocketAddress("127.0.0.1", port), 350)
+            true
+        }
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun registerInfoCallback(info: NsdServiceInfo) {
+        if (Build.VERSION.SDK_INT < 34) return
+        val name = info.serviceName
+        val nsd = app.getSystemService(NsdManager::class.java)
+        unregisterInfoCallback(name)
+        val cb = object : NsdManager.ServiceInfoCallback {
+            override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                unregisterInfoCallback(name)
+            }
+
+            override fun onServiceUpdated(updated: NsdServiceInfo) {
+                val host = updated.hostAddresses.firstOrNull { it is Inet4Address }
+                    ?: updated.hostAddresses.firstOrNull()
+                host?.hostAddress?.let { addr ->
+                    if (updated.port > 0) {
+                        synchronized(services) { services[updated.serviceName] = addr to updated.port }
+                        notifyChanged()
+                    }
+                }
+            }
+
+            override fun onServiceLost() {
+                // 由 DiscoveryListener.onServiceLost 統一做存活探測，避免 TTL 過期閃爍
+            }
+
+            override fun onServiceInfoCallbackUnregistered() {}
+        }
+        synchronized(infoCallbacks) { infoCallbacks[name] = cb }
+        runCatching { nsd.registerServiceInfoCallback(info, io, cb) }
+            .onFailure { unregisterInfoCallback(name) }
+    }
+
+    private fun unregisterInfoCallback(name: String) {
+        if (Build.VERSION.SDK_INT < 34) return
+        val cb = synchronized(infoCallbacks) { infoCallbacks.remove(name) } ?: return
+        val nsd = app.getSystemService(NsdManager::class.java)
+        runCatching { nsd.unregisterServiceInfoCallback(cb) }
+    }
+
     private fun stopDiscovery() {
         val nsd = app.getSystemService(NsdManager::class.java)
         discovery?.let { runCatching { nsd.stopServiceDiscovery(it) } }
         discovery = null
+        if (Build.VERSION.SDK_INT >= 34) {
+            val cbs = synchronized(infoCallbacks) {
+                infoCallbacks.values.toList().also { infoCallbacks.clear() }
+            }
+            cbs.forEach { runCatching { nsd.unregisterServiceInfoCallback(it) } }
+        }
+        resolveTimeout?.let { main.removeCallbacks(it) }
+        resolveTimeout = null
+        synchronized(resolveQueue) {
+            resolveQueue.clear()
+            resolving = false
+        }
         multicastLock?.release()
         multicastLock = null
     }
 
-    // NsdManager 同一時間只能解析一個服務，所以排隊處理
+    // NsdManager 舊版 API 同一時間只能解析一個服務，排隊並加上逾時保護避免永久卡死
     @Suppress("DEPRECATION")
     private fun resolveNext() {
         val next = synchronized(resolveQueue) {
             if (resolving) return
             resolveQueue.removeFirstOrNull()?.also { resolving = true }
         } ?: return
+
+        var finished = false
+        fun done() {
+            synchronized(resolveQueue) {
+                if (finished) return
+                finished = true
+                resolving = false
+            }
+            resolveTimeout?.let { main.removeCallbacks(it) }
+            resolveTimeout = null
+            resolveNext()
+        }
+
+        val timeout = Runnable { done() }
+        resolveTimeout = timeout
+        main.postDelayed(timeout, 6000)
+
         app.getSystemService(NsdManager::class.java).resolveService(next, object : NsdManager.ResolveListener {
             override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
                 done()
             }
 
             override fun onServiceResolved(info: NsdServiceInfo) {
-                val host = if (Build.VERSION.SDK_INT >= 34) {
-                    info.hostAddresses.firstOrNull { it is Inet4Address } ?: info.hostAddresses.firstOrNull()
-                } else {
-                    info.host
-                }
+                val host = info.host
                 host?.hostAddress?.let { addr ->
                     synchronized(services) { services[info.serviceName] = addr to info.port }
                 }
                 notifyChanged()
                 done()
-            }
-
-            private fun done() {
-                synchronized(resolveQueue) { resolving = false }
-                resolveNext()
             }
         })
     }
