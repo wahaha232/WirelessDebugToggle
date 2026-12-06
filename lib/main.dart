@@ -47,6 +47,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
   bool? get _enabled => _s['enabled'] as bool?;
   bool? get _devEnabled => _s['devEnabled'] as bool?;
   bool? get _usbEnabled => _s['usbEnabled'] as bool?;
+  bool? get _authTimeoutDisabled => _s['authTimeoutDisabled'] as bool?;
   bool? get _wifiOn => _s['wifiOn'] as bool?;
   String? get _ssid => _s['ssid'] as String?;
   String? get _ip => _s['ip'] as String?;
@@ -177,6 +178,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
             _heroCard(on),
             const SizedBox(height: 12),
             _pairingCard(on),
+            const SizedBox(height: 12),
+            _authTimeoutCard(),
             const SizedBox(height: 12),
             _toggleGrid(),
             const SizedBox(height: 8),
@@ -480,6 +483,74 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// 停用 ADB 授權逾時開關卡片（adb_allowed_connection_time = 0）
+  Widget _authTimeoutCard() {
+    final cs = Theme.of(context).colorScheme;
+    final t = Theme.of(context).textTheme;
+    final disabled = _authTimeoutDisabled;
+    final on = disabled == true;
+    final interactive = _canWrite && !_busy && disabled != null;
+
+    return Card(
+      margin: EdgeInsets.zero,
+      color: on ? cs.secondaryContainer : null,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: interactive ? () => _set('setAuthTimeoutDisabled', !on) : null,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+          child: Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: on ? cs.secondary : cs.surfaceContainerHighest,
+                ),
+                child: Icon(
+                  on ? Icons.verified_user_rounded : Icons.timer_off_rounded,
+                  size: 22,
+                  color: on ? cs.onSecondary : cs.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '停用 ADB 授權逾時',
+                      style: t.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: on ? cs.onSecondaryContainer : cs.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      switch (disabled) {
+                        true => '已停用（配對憑證永不過期）',
+                        false => '預設 7 天未連線自動撤銷配對',
+                        null => '讀取中…',
+                      },
+                      style: t.bodySmall?.copyWith(
+                        color: (on ? cs.onSecondaryContainer : cs.onSurfaceVariant).withValues(alpha: 0.85),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Switch(
+                value: on,
+                onChanged: interactive ? (v) => _set('setAuthTimeoutDisabled', v) : null,
+              ),
+            ],
+          ),
         ),
       ),
     );

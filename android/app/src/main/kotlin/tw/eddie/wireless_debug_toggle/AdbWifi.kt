@@ -30,12 +30,30 @@ object AdbWifi {
     const val KEY = "adb_wifi_enabled"
     const val DEV_KEY = Settings.Global.DEVELOPMENT_SETTINGS_ENABLED
     const val USB_KEY = Settings.Global.ADB_ENABLED
+    const val AUTH_TIMEOUT_KEY = "adb_allowed_connection_time"
+    private const val DEFAULT_AUTH_TIMEOUT_MS = 604_800_000L
     private const val PREFS = "settings"
     private const val PREF_NOTIFY = "notify_enabled"
 
     fun isEnabled(ctx: Context): Boolean? = read(ctx, KEY)
     fun isDevEnabled(ctx: Context): Boolean? = read(ctx, DEV_KEY)
     fun isUsbEnabled(ctx: Context): Boolean? = read(ctx, USB_KEY)
+
+    /** 0 表示停用逾時（憑證永不過期），預設 604800000 ms（7 天） */
+    fun isAuthTimeoutDisabled(ctx: Context): Boolean? = try {
+        Settings.Global.getLong(ctx.contentResolver, AUTH_TIMEOUT_KEY, DEFAULT_AUTH_TIMEOUT_MS) == 0L
+    } catch (_: Exception) {
+        null
+    }
+
+    @Throws(SecurityException::class)
+    fun setAuthTimeoutDisabled(ctx: Context, disabled: Boolean) {
+        Settings.Global.putLong(
+            ctx.contentResolver,
+            AUTH_TIMEOUT_KEY,
+            if (disabled) 0L else DEFAULT_AUTH_TIMEOUT_MS,
+        )
+    }
 
     private fun read(ctx: Context, key: String): Boolean? = try {
         Settings.Global.getInt(ctx.contentResolver, key) == 1
@@ -258,6 +276,7 @@ object AdbWifiMonitor {
         app.contentResolver.registerContentObserver(Settings.Global.getUriFor(AdbWifi.KEY), false, obs)
         app.contentResolver.registerContentObserver(Settings.Global.getUriFor(AdbWifi.DEV_KEY), false, obs)
         app.contentResolver.registerContentObserver(Settings.Global.getUriFor(AdbWifi.USB_KEY), false, obs)
+        app.contentResolver.registerContentObserver(Settings.Global.getUriFor(AdbWifi.AUTH_TIMEOUT_KEY), false, obs)
         observer = obs
         // Wi-Fi 開關狀態變更（系統廣播，不需要額外權限）
         val rcv = object : BroadcastReceiver() {

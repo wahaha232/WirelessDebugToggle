@@ -33,13 +33,14 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getStatus" -> result.success(status())
-                    "setEnabled", "setDevEnabled", "setUsbEnabled" -> {
+                    "setEnabled", "setDevEnabled", "setUsbEnabled", "setAuthTimeoutDisabled" -> {
                         val on = call.argument<Boolean>("on") == true
                         try {
                             when (call.method) {
                                 "setEnabled" -> AdbWifi.setEnabled(this, on)
                                 "setDevEnabled" -> AdbWifi.setDevEnabled(this, on)
-                                else -> AdbWifi.setUsbEnabled(this, on)
+                                "setUsbEnabled" -> AdbWifi.setUsbEnabled(this, on)
+                                else -> AdbWifi.setAuthTimeoutDisabled(this, on)
                             }
                             result.success(true)
                         } catch (e: SecurityException) {
@@ -128,6 +129,7 @@ class MainActivity : FlutterActivity() {
             "enabled" to AdbWifi.isEnabled(this),
             "devEnabled" to AdbWifi.isDevEnabled(this),
             "usbEnabled" to AdbWifi.isUsbEnabled(this),
+            "authTimeoutDisabled" to AdbWifi.isAuthTimeoutDisabled(this),
             "wifiOn" to AdbWifi.isWifiOn(this),
             "ssid" to AdbWifiMonitor.ssid,
             "ip" to AdbWifiMonitor.ip,
