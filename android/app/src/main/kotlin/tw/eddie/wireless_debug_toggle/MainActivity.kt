@@ -83,6 +83,18 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(null)
                     }
+                    "openWirelessDebugSettings" -> {
+                        val openedDirect = try {
+                            startActivity(AdbWifi.wirelessDebugSettingsIntent())
+                            true
+                        } catch (_: Exception) {
+                            try {
+                                startActivity(AdbWifi.devSettingsIntent())
+                            } catch (_: Exception) { }
+                            false
+                        }
+                        result.success(openedDirect)
+                    }
                     "restartScan" -> {
                         AdbWifiMonitor.restartDiscovery()
                         result.success(null)
@@ -120,6 +132,7 @@ class MainActivity : FlutterActivity() {
             "ssid" to AdbWifiMonitor.ssid,
             "ip" to AdbWifiMonitor.ip,
             "port" to AdbWifiMonitor.port,
+            "pairingPort" to AdbWifiMonitor.pairingPort,
             "canWrite" to AdbWifi.canWrite(this),
             "hasLocation" to (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED),
             "locationOn" to lm.isLocationEnabled,

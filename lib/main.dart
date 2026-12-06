@@ -51,6 +51,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
   String? get _ssid => _s['ssid'] as String?;
   String? get _ip => _s['ip'] as String?;
   int? get _port => _s['port'] as int?;
+  int? get _pairingPort => _s['pairingPort'] as int?;
   bool get _canWrite => _s['canWrite'] == true;
   bool get _hasLocation => _s['hasLocation'] == true;
   bool get _locationOn => _s['locationOn'] == true;
@@ -62,6 +63,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
   // 雲端更新：有新版時為 {version, notes}
   Map<Object?, Object?>? _update;
   bool _checking = false;
+  final TextEditingController _pairCodeCtrl = TextEditingController();
 
   @override
   void initState() {
@@ -81,6 +83,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     _pulse.dispose();
+    _pairCodeCtrl.dispose();
     super.dispose();
   }
 
@@ -173,6 +176,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
             const SizedBox(height: 12),
             _heroCard(on),
             const SizedBox(height: 12),
+            _pairingCard(on),
+            const SizedBox(height: 12),
             _toggleGrid(),
             const SizedBox(height: 8),
             _footer(),
@@ -189,6 +194,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
         Expanded(
           child: Text('無線偵錯', style: t.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
         ),
+        IconButton.filledTonal(
+          tooltip: '直接開啟系統無線偵錯頁',
+          icon: const Icon(Icons.open_in_new_rounded),
+          onPressed: _openWirelessDebugSettings,
+        ),
+        const SizedBox(width: 4),
         IconButton.filledTonal(
           tooltip: '重新掃描 Port',
           icon: const Icon(Icons.refresh_rounded),
@@ -364,6 +375,114 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
   void _openWifiPanel() {
     HapticFeedback.selectionClick();
     _ch.invokeMethod('openWifiPanel');
+  }
+
+  /// 直接開啟系統「無線偵錯」原始頁面（免從開發人員選項進入）
+  Future<void> _openWirelessDebugSettings() async {
+    HapticFeedback.selectionClick();
+    final direct = await _ch.invokeMethod<bool>('openWirelessDebugSettings');
+    if (direct == false) {
+      _toast('此系統不支援直達，已改為開啟開發人員選項');
+    }
+  }
+
+  /// 配對碼卡片：顯示配對埠、組合 adb pair 指令，並提供一鍵開啟系統無線偵錯原頁
+  Widget _pairingCard(bool on) {
+    final cs = Theme.of(context).colorScheme;
+    final t = Theme.of(context).textTheme;
+    final pairPort = _pairingPort;
+    final pairAddr = (_ip != null && pairPort != null) ? '$_ip:$pairPort' : null;
+    final code = _pairCodeCtrl.text.trim();
+    final canCopy = _ip != null && (pairAddr != null || code.isNotEmpty);
+
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.phonelink_lock_rounded, size: 20, color: cs.primary),
+                const SizedBox(width: 8),
+                Text('配對碼', style: t.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+                const Spacer(),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: pairAddr != null ? cs.primaryContainer : cs.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    pairAddr != null ? '配對埠 $pairPort' : (on ? '待開啟配對' : '請先開啟無線偵錯'),
+                    style: t.labelSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: pairAddr != null ? cs.onPrimaryContainer : cs.onSurfaceVariant,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (pairAddr != null)
+              _miniInfo(Icons.hub_rounded, pairAddr)
+            else
+              Text(
+                '直接開啟系統「無線偵錯」原頁 → 點「使用配對碼配對裝置」取得 6 位數配對碼',
+                style: t.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+              ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _pairCodeCtrl,
+                    keyboardType: TextInputType.number,
+                    maxLength: 6,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      counterText: '',
+                      hintText: '輸入 6 位數配對碼',
+                      prefixIcon: const Icon(Icons.pin_rounded, size: 18),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.tonalIcon(
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  ),
+                  icon: const Icon(Icons.content_copy_rounded, size: 18),
+                  label: const Text('複製配對'),
+                  onPressed: canCopy
+                      ? () {
+                          final target = pairAddr ?? '$_ip:<配對埠>';
+                          final cmd = code.isNotEmpty ? 'adb pair $target $code' : 'adb pair $target';
+                          _copy(cmd, '配對指令');
+                        }
+                      : null,
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                label: const Text('直接開啟無線偵錯原頁'),
+                onPressed: _openWirelessDebugSettings,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _toggleNotify(bool v) async {
