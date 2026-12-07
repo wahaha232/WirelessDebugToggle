@@ -1,0 +1,6 @@
+---
+- ignore-rules:
+    # 誤報：mobsfscan 只從 AndroidManifest.xml 讀 targetSdk，讀不到就預設成 26。
+    # 本專案在 android/app/build.gradle.kts 設 minSdk = 30，不會在 Android 10 以下執行（StrandHogg 2.0 門檻 < 29）。
+    # 不加 taskAffinity=""，以免改變返回／最近使用畫面的行為。
+    - android_task_hijacking2
