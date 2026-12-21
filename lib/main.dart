@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 const _ch = MethodChannel('tw.eddie/adbwifi');
+const _eventCh = EventChannel('tw.eddie/adbwifi_events');
 const _grantCmd = 'adb shell pm grant tw.eddie.wireless_debug_toggle android.permission.WRITE_SECURE_SETTINGS';
 
 void main() => runApp(const App());
@@ -39,10 +40,10 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   Map<Object?, Object?> _s = const {};
-  Timer? _timer;
+  StreamSubscription<dynamic>? _statusSub;
+  bool _resumed = true;
   bool _busy = false;
-  late final AnimationController _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 1800))
-    ..repeat();
+  late final AnimationController _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 1800));
 
   bool? get _enabled => _s['enabled'] as bool?;
   bool? get _devEnabled => _s['devEnabled'] as bool?;
@@ -55,6 +56,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
   int? get _pairingPort => _s['pairingPort'] as int?;
   bool get _canWrite => _s['canWrite'] == true;
   bool get _hasLocation => _s['hasLocation'] == true;
+  bool get _hasBackgroundLocation => _s['hasBackgroundLocation'] == true;
   bool get _locationOn => _s['locationOn'] == true;
   bool get _notifyOn => _s['notifyOn'] == true;
   bool get _notifyAllowed => _s['notifyAllowed'] == true;
@@ -70,7 +72,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _start();
+    _statusSub = _eventCh.receiveBroadcastStream().listen((event) {
+      if (mounted && event is Map<Object?, Object?>) {
+        setState(() => _s = event);
+        _syncPulse();
+      }
+    });
     // 第一次開啟時順便要位置權限（讀 SSID 用）
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _refresh();
@@ -82,7 +89,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _timer?.cancel();
+    _statusSub?.cancel();
     _pulse.dispose();
     _pairCodeCtrl.dispose();
     super.dispose();
@@ -90,22 +97,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      _start();
-    } else if (state == AppLifecycleState.paused) {
-      _timer?.cancel();
+    _resumed = state == AppLifecycleState.resumed;
+    _syncPulse();
+    if (_resumed) {
+      _refresh();
     }
   }
 
-  void _start() {
-    _timer?.cancel();
-    _refresh();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) => _refresh());
+  void _syncPulse() {
+    final shouldRun = _resumed && _enabled == true;
+    if (shouldRun && !_pulse.isAnimating) {
+      _pulse.repeat();
+    } else if (!shouldRun && _pulse.isAnimating) {
+      _pulse.stop();
+    }
   }
 
   Future<void> _refresh() async {
     final s = await _ch.invokeMethod<Map<Object?, Object?>>('getStatus');
-    if (mounted && s != null) setState(() => _s = s);
+    if (mounted && s != null) {
+      setState(() => _s = s);
+      _syncPulse();
+    }
   }
 
   Future<void> _set(String method, bool on) async {
@@ -174,6 +187,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
             _header(),
             if (_update != null) _updateCard(),
             if (_s.isNotEmpty && !_canWrite) _permissionCard(),
+            if (_notifyOn && _notifyAllowed && _hasLocation && !_hasBackgroundLocation) _bgLocationCard(),
             const SizedBox(height: 12),
             _heroCard(on),
             const SizedBox(height: 12),
@@ -711,6 +725,37 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
     if (!_hasLocation) return '需要位置權限';
     if (!_locationOn) return '請開啟定位';
     return '讀取中…';
+  }
+
+  Widget _bgLocationCard() {
+    final cs = Theme.of(context).colorScheme;
+    final t = Theme.of(context).textTheme;
+    return Card(
+      color: cs.secondaryContainer,
+      margin: const EdgeInsets.only(top: 12),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+        child: Row(
+          children: [
+            Icon(Icons.location_on_outlined, color: cs.onSecondaryContainer),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                '常駐通知要顯示 Wi-Fi 名稱，請將位置權限設為「一律允許」',
+                style: t.bodySmall?.copyWith(color: cs.onSecondaryContainer),
+              ),
+            ),
+            TextButton(
+              onPressed: () {
+                HapticFeedback.selectionClick();
+                _ch.invokeMethod('openAppSettings');
+              },
+              child: const Text('前往設定'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _permissionCard() {

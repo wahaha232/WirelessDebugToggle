@@ -22,7 +22,9 @@ class StatusService : Service() {
         private const val NOTIF_ID = 1
 
         fun start(ctx: Context) {
-            ctx.startForegroundService(Intent(ctx, StatusService::class.java))
+            runCatching {
+                ctx.startForegroundService(Intent(ctx, StatusService::class.java))
+            }
         }
 
         fun stop(ctx: Context) {

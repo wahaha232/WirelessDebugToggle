@@ -148,9 +148,11 @@ object AdbWifiMonitor {
     private var discovery: NsdManager.DiscoveryListener? = null
     private var pairingDiscovery: NsdManager.DiscoveryListener? = null
 
-    // mDNS 掃到的 adb 服務：服務名稱 -> (IP, Port)
-    private val services = HashMap<String, Pair<String, Int>>()
-    private val pairingServices = HashMap<String, Pair<String, Int>>()
+    // mDNS 掃到的 adb 服務：服務名稱 -> (IP, Port, 更新時間)
+    private data class ServiceEntry(val ip: String, val port: Int, val updatedAt: Long)
+
+    private val services = HashMap<String, ServiceEntry>()
+    private val pairingServices = HashMap<String, ServiceEntry>()
     private val resolveQueue = ArrayDeque<Pair<Boolean, NsdServiceInfo>>()
     private var resolving = false
     private var resolveTimeout: Runnable? = null
@@ -159,24 +161,37 @@ object AdbWifiMonitor {
     private val pairingInfoCallbacks = HashMap<String, NsdManager.ServiceInfoCallback>()
     private val io = Executors.newSingleThreadExecutor()
     private var lastAdbEnabled: Boolean? = null
+    // 用 generation 序號序列化 NSD 非同步回呼與 stopDiscovery()，避免殘留未反註冊的 callback
+    private var discoveryGen = 0
+    private var multicastReleaseRunnable: Runnable? = null
 
     // 看門狗：adbd 換 Port 時 mDNS 不一定會送出 lost/updated 事件（HyperOS 常見），
     // 所以定期探測目前顯示的 Port，關閉了就重新掃描；掃不到 Port 時也定期重掃。
-    private const val WATCHDOG_MS = 8000L
-    private const val RESCAN_MIN_MS = 15000L
+    // 已取得有效 Port 時拉長探測間隔以降低背景喚醒耗電。
+    private const val WATCHDOG_SEARCH_MS = 15_000L
+    private const val WATCHDOG_ALIVE_MS = 45_000L
+    private const val RESCAN_MIN_MS = 15_000L
+    private const val MULTICAST_WINDOW_MS = 10_000L
     private var lastRescan = 0L
     // 只有曾經成功連上本機 adbd Port，才把「連不上」當成 Port 已失效（避免 SELinux 擋探測時誤判）
     @Volatile private var probeWorks = false
     private val watchdog = object : Runnable {
         override fun run() {
             if (refs == 0) return
-            main.postDelayed(this, WATCHDOG_MS)
-            if (AdbWifi.isEnabled(app) != true || ip == null) return
+            val enabled = AdbWifi.isEnabled(app) == true
+            val hasIp = ip != null
+            if (!enabled || !hasIp) {
+                stopDiscovery()
+                main.postDelayed(this, WATCHDOG_ALIVE_MS)
+                return
+            }
             val cur = port
             if (cur == null) {
                 rescanThrottled()
+                main.postDelayed(this, WATCHDOG_SEARCH_MS)
                 return
             }
+            main.postDelayed(this, WATCHDOG_ALIVE_MS)
             io.execute {
                 val alive = isLocalPortOpen(cur)
                 if (alive) {
@@ -184,7 +199,7 @@ object AdbWifiMonitor {
                 } else if (probeWorks) {
                     main.post {
                         // 舊 Port 已關閉：立刻丟掉，避免繼續顯示錯的 Port
-                        synchronized(services) { services.values.removeAll { it.second == cur } }
+                        synchronized(services) { services.values.removeAll { it.port == cur } }
                         notifyChanged()
                         rescanThrottled(force = true)
                     }
@@ -200,18 +215,22 @@ object AdbWifiMonitor {
         restartDiscovery()
     }
 
-    /** 只取本機 IP 的服務，避免顯示到同網段其他手機的 Port */
+    /** 只取本機 IP 最新更新的服務，避免顯示到同網段其他手機或殘留舊 Port */
     val port: Int?
         get() {
             val myIp = ip ?: return null
-            return synchronized(services) { services.values.firstOrNull { it.first == myIp }?.second }
+            return synchronized(services) {
+                services.values.filter { it.ip == myIp }.maxByOrNull { it.updatedAt }?.port
+            }
         }
 
-    /** 只取本機 IP 的配對服務 Port（開啟「使用配對碼配對裝置」時出現） */
+    /** 只取本機 IP 最新更新的配對服務 Port（開啟「使用配對碼配對裝置」時出現） */
     val pairingPort: Int?
         get() {
             val myIp = ip ?: return null
-            return synchronized(pairingServices) { pairingServices.values.firstOrNull { it.first == myIp }?.second }
+            return synchronized(pairingServices) {
+                pairingServices.values.filter { it.ip == myIp }.maxByOrNull { it.updatedAt }?.port
+            }
         }
 
     fun acquire(ctx: Context, listener: () -> Unit) {
@@ -241,7 +260,9 @@ object AdbWifiMonitor {
         stopDiscovery()
         synchronized(services) { services.clear() }
         synchronized(pairingServices) { pairingServices.clear() }
-        startDiscovery()
+        if (AdbWifi.isEnabled(app) == true && ip != null) {
+            startDiscovery()
+        }
         notifyChanged()
     }
 
@@ -250,7 +271,9 @@ object AdbWifiMonitor {
     private fun start() {
         lastAdbEnabled = AdbWifi.isEnabled(app)
         registerNetwork()
-        startDiscovery()
+        if (lastAdbEnabled == true && ip != null) {
+            startDiscovery()
+        }
         val obs = object : ContentObserver(main) {
             override fun onChange(selfChange: Boolean) {
                 val nowEnabled = AdbWifi.isEnabled(app)
@@ -266,6 +289,7 @@ object AdbWifiMonitor {
                             }
                         }, 1500)
                     } else {
+                        stopDiscovery()
                         synchronized(services) { services.clear() }
                         synchronized(pairingServices) { pairingServices.clear() }
                     }
@@ -287,7 +311,7 @@ object AdbWifiMonitor {
         app.registerReceiver(rcv, IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION), Context.RECEIVER_NOT_EXPORTED)
         wifiReceiver = rcv
         main.removeCallbacks(watchdog)
-        main.postDelayed(watchdog, WATCHDOG_MS)
+        main.postDelayed(watchdog, WATCHDOG_SEARCH_MS)
     }
 
     private fun stop() {
@@ -326,6 +350,7 @@ object AdbWifiMonitor {
             override fun onLost(network: Network) {
                 ssid = null
                 ip = null
+                main.post { stopDiscovery() }
                 synchronized(services) { services.clear() }
                 synchronized(pairingServices) { pairingServices.clear() }
                 notifyChanged()
@@ -344,48 +369,73 @@ object AdbWifiMonitor {
 
     // ---------- mDNS：找出 adbd 廣播的 Port ----------
 
-    private fun startDiscovery() {
-        if (discovery != null) return
+    private fun acquireMulticastWindow() {
+        releaseMulticastLock()
         multicastLock = app.getSystemService(WifiManager::class.java)
             .createMulticastLock("adbwifi").apply { setReferenceCounted(false); acquire() }
+        val r = Runnable { releaseMulticastLock() }
+        multicastReleaseRunnable = r
+        main.postDelayed(r, MULTICAST_WINDOW_MS)
+    }
+
+    private fun releaseMulticastLock() {
+        multicastReleaseRunnable?.let { main.removeCallbacks(it) }
+        multicastReleaseRunnable = null
+        multicastLock?.let { if (it.isHeld) runCatching { it.release() } }
+        multicastLock = null
+    }
+
+    private fun startDiscovery() {
+        if (discovery != null) return
+        val gen = ++discoveryGen
+        acquireMulticastWindow()
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) {}
             override fun onDiscoveryStopped(serviceType: String) {}
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                main.post { discovery = null }
+                main.post { if (gen == discoveryGen) discovery = null }
             }
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
 
             override fun onServiceFound(info: NsdServiceInfo) {
-                if (Build.VERSION.SDK_INT >= 34) {
-                    registerInfoCallback(info, isPairing = false)
-                } else {
-                    synchronized(resolveQueue) { resolveQueue.addLast(false to info) }
-                    resolveNext()
+                main.post {
+                    if (gen != discoveryGen) return@post
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        registerInfoCallback(info, isPairing = false, gen = gen)
+                    } else {
+                        synchronized(resolveQueue) { resolveQueue.addLast(false to info) }
+                        resolveNext()
+                    }
                 }
             }
 
             override fun onServiceLost(info: NsdServiceInfo) {
-                val name = info.serviceName
-                val existing = synchronized(services) { services[name] }
-                if (existing != null && AdbWifi.isEnabled(app) == true) {
-                    // mDNS TTL 到期常會誤觸 onServiceLost，先探測本機 Port 是否仍在監聽
-                    io.execute {
-                        val alive = isLocalPortOpen(existing.second)
-                        if (alive) probeWorks = true
-                        if (!alive) {
-                            synchronized(services) {
-                                if (services[name] == existing) services.remove(name)
+                main.post {
+                    if (gen != discoveryGen) return@post
+                    val name = info.serviceName
+                    val existing = synchronized(services) { services[name] }
+                    if (existing != null && AdbWifi.isEnabled(app) == true) {
+                        // mDNS TTL 到期常會誤觸 onServiceLost，先探測本機 Port 是否仍在監聽
+                        io.execute {
+                            val alive = isLocalPortOpen(existing.port)
+                            if (alive) probeWorks = true
+                            if (!alive) {
+                                main.post {
+                                    if (gen != discoveryGen) return@post
+                                    synchronized(services) {
+                                        if (services[name] == existing) services.remove(name)
+                                    }
+                                    unregisterInfoCallback(name, isPairing = false)
+                                    notifyChanged()
+                                }
                             }
-                            unregisterInfoCallback(name, isPairing = false)
-                            notifyChanged()
                         }
+                        return@post
                     }
-                    return
+                    synchronized(services) { services.remove(name) }
+                    unregisterInfoCallback(name, isPairing = false)
+                    notifyChanged()
                 }
-                synchronized(services) { services.remove(name) }
-                unregisterInfoCallback(name, isPairing = false)
-                notifyChanged()
             }
         }
         discovery = listener
@@ -397,24 +447,30 @@ object AdbWifiMonitor {
             override fun onDiscoveryStarted(serviceType: String) {}
             override fun onDiscoveryStopped(serviceType: String) {}
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                main.post { pairingDiscovery = null }
+                main.post { if (gen == discoveryGen) pairingDiscovery = null }
             }
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
 
             override fun onServiceFound(info: NsdServiceInfo) {
-                if (Build.VERSION.SDK_INT >= 34) {
-                    registerInfoCallback(info, isPairing = true)
-                } else {
-                    synchronized(resolveQueue) { resolveQueue.addLast(true to info) }
-                    resolveNext()
+                main.post {
+                    if (gen != discoveryGen) return@post
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        registerInfoCallback(info, isPairing = true, gen = gen)
+                    } else {
+                        synchronized(resolveQueue) { resolveQueue.addLast(true to info) }
+                        resolveNext()
+                    }
                 }
             }
 
             override fun onServiceLost(info: NsdServiceInfo) {
-                val name = info.serviceName
-                synchronized(pairingServices) { pairingServices.remove(name) }
-                unregisterInfoCallback(name, isPairing = true)
-                notifyChanged()
+                main.post {
+                    if (gen != discoveryGen) return@post
+                    val name = info.serviceName
+                    synchronized(pairingServices) { pairingServices.remove(name) }
+                    unregisterInfoCallback(name, isPairing = true)
+                    notifyChanged()
+                }
             }
         }
         pairingDiscovery = pListener
@@ -430,8 +486,9 @@ object AdbWifiMonitor {
         false
     }
 
-    private fun registerInfoCallback(info: NsdServiceInfo, isPairing: Boolean) {
+    private fun registerInfoCallback(info: NsdServiceInfo, isPairing: Boolean, gen: Int) {
         if (Build.VERSION.SDK_INT < 34) return
+        if (gen != discoveryGen) return
         val name = info.serviceName
         val nsd = app.getSystemService(NsdManager::class.java)
         val targetMap = if (isPairing) pairingServices else services
@@ -439,7 +496,7 @@ object AdbWifiMonitor {
         unregisterInfoCallback(name, isPairing)
         val cb = object : NsdManager.ServiceInfoCallback {
             override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
-                unregisterInfoCallback(name, isPairing)
+                main.post { unregisterInfoCallback(name, isPairing) }
             }
 
             override fun onServiceUpdated(updated: NsdServiceInfo) {
@@ -447,7 +504,10 @@ object AdbWifiMonitor {
                     ?: updated.hostAddresses.firstOrNull()
                 host?.hostAddress?.let { addr ->
                     if (updated.port > 0) {
-                        synchronized(targetMap) { targetMap[updated.serviceName] = addr to updated.port }
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        synchronized(targetMap) {
+                            targetMap[updated.serviceName] = ServiceEntry(addr, updated.port, now)
+                        }
                         notifyChanged()
                     }
                 }
@@ -476,6 +536,7 @@ object AdbWifiMonitor {
     }
 
     private fun stopDiscovery() {
+        discoveryGen++
         val nsd = app.getSystemService(NsdManager::class.java)
         discovery?.let { runCatching { nsd.stopServiceDiscovery(it) } }
         discovery = null
@@ -497,8 +558,7 @@ object AdbWifiMonitor {
             resolveQueue.clear()
             resolving = false
         }
-        multicastLock?.release()
-        multicastLock = null
+        releaseMulticastLock()
     }
 
     // NsdManager 舊版 API 同一時間只能解析一個服務，排隊並加上逾時保護避免永久卡死
@@ -535,7 +595,8 @@ object AdbWifiMonitor {
             override fun onServiceResolved(info: NsdServiceInfo) {
                 val host = info.host
                 host?.hostAddress?.let { addr ->
-                    synchronized(targetMap) { targetMap[info.serviceName] = addr to info.port }
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    synchronized(targetMap) { targetMap[info.serviceName] = ServiceEntry(addr, info.port, now) }
                 }
                 notifyChanged()
                 done()

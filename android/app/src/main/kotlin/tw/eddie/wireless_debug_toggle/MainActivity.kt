@@ -4,23 +4,29 @@ import android.Manifest
 import android.app.NotificationManager
 import android.app.StatusBarManager
 import android.content.ComponentName
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
 import android.location.LocationManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
 
     companion object {
         private const val CHANNEL = "tw.eddie/adbwifi"
+        private const val EVENT_CHANNEL = "tw.eddie/adbwifi_events"
         private const val REQ_LOCATION = 1
         private const val REQ_NOTIFY = 2
     }
 
-    private val listener: () -> Unit = {}
+    private var eventSink: EventChannel.EventSink? = null
+    private val listener: () -> Unit = { pushStatus() }
 
     // 更新下載進度（0..100），null 表示沒有在下載
     @Volatile private var updateProgress: Int? = null
@@ -28,6 +34,18 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, EVENT_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    eventSink = events
+                    pushStatus()
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    eventSink = null
+                }
+            })
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
@@ -100,6 +118,15 @@ class MainActivity : FlutterActivity() {
                         AdbWifiMonitor.restartDiscovery()
                         result.success(null)
                     }
+                    "openAppSettings" -> {
+                        runCatching {
+                            startActivity(
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                        result.success(null)
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -110,6 +137,7 @@ class MainActivity : FlutterActivity() {
         AdbWifiMonitor.acquire(this, listener)
         // 服務可能被系統清掉，回到 App 時補啟動
         if (AdbWifi.isNotifyOn(this)) StatusService.start(this)
+        pushStatus()
     }
 
     override fun onPause() {
@@ -120,6 +148,12 @@ class MainActivity : FlutterActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_LOCATION) AdbWifiMonitor.reregisterNetwork()
+        pushStatus()
+    }
+
+    private fun pushStatus() {
+        val sink = eventSink ?: return
+        runOnUiThread { eventSink?.let { if (it === sink) it.success(status()) } }
     }
 
     private fun status(): Map<String, Any?> {
@@ -137,6 +171,7 @@ class MainActivity : FlutterActivity() {
             "pairingPort" to AdbWifiMonitor.pairingPort,
             "canWrite" to AdbWifi.canWrite(this),
             "hasLocation" to (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED),
+            "hasBackgroundLocation" to (checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED),
             "locationOn" to lm.isLocationEnabled,
             "notifyOn" to AdbWifi.isNotifyOn(this),
             "notifyAllowed" to nm.areNotificationsEnabled(),
@@ -154,10 +189,14 @@ class MainActivity : FlutterActivity() {
             return result.success("need_permission")
         }
         updateProgress = 0
+        pushStatus()
         result.success("started")
         Thread {
             try {
-                val apk = UpdateManager.download(this, info) { updateProgress = it }
+                val apk = UpdateManager.download(this, info) {
+                    updateProgress = it
+                    pushStatus()
+                }
                 runOnUiThread { UpdateManager.install(this, apk) }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -165,6 +204,7 @@ class MainActivity : FlutterActivity() {
                 }
             } finally {
                 updateProgress = null
+                pushStatus()
             }
         }.start()
     }
