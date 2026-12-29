@@ -89,6 +89,8 @@ jobs:
           if [ -n "$KEYSTORE_B64" ]; then
             mkdir -p "$HOME/.android"
             echo "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+            # Runner 的預設路徑可能不是 ~/.android，不指定的話 Gradle 會另外產生隨機金鑰
+            echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
             echo "已還原固定簽章金鑰"
           else
             echo "未設定 WDT_DEBUG_KEYSTORE_B64，使用預設 debug keystore"
@@ -108,6 +110,18 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk "$APK"
           (cd dist && sha256sum "$(basename "$APK")" > "$(basename "$APK").sha256" && cat *.sha256)
           echo "apk=$APK" >> "$GITHUB_OUTPUT"
+
+      - name: 驗證簽章指紋（必須是固定金鑰，否則手機無法覆蓋更新）
+        env:
+          EXPECTED: 520f639b3a03c5d2b457cedd9f34dad6b1ed713c7c9dc564095649b5ec439dc8
+        run: |
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          ACTUAL=$("$APKSIGNER" verify --print-certs "${{ steps.apk.outputs.apk }}" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
+          echo "簽章指紋：$ACTUAL"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error::APK 簽章不是固定金鑰"
+            exit 1
+          fi
 
       - name: 上傳 APK Artifact
         uses: actions/upload-artifact@v4
