@@ -47,7 +47,10 @@ class StatusService : Service() {
         AdbWifiMonitor.acquire(this, listener)
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        post() // 通知被滑掉後由 deleteIntent 重新進來，要再貼一次
+        return START_STICKY
+    }
 
     override fun onDestroy() {
         AdbWifiMonitor.release(listener)
@@ -79,6 +82,12 @@ class StatusService : Service() {
             .setContentTitle(if (on) "無線偵錯 · 已開啟" else "無線偵錯 · 已關閉")
             .setContentText(text)
             .setContentIntent(open)
+            // Android 14 起常駐通知也能被滑掉
+            .setDeleteIntent(
+                PendingIntent.getForegroundService(
+                    this, 4, Intent(this, StatusService::class.java), PendingIntent.FLAG_IMMUTABLE
+                )
+            )
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)

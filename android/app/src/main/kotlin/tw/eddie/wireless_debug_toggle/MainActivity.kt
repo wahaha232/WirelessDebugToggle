@@ -194,8 +194,10 @@ class MainActivity : FlutterActivity() {
         Thread {
             try {
                 val apk = UpdateManager.download(this, info) {
-                    updateProgress = it
-                    pushStatus()
+                    if (it != updateProgress) {
+                        updateProgress = it
+                        pushStatus()
+                    }
                 }
                 runOnUiThread { UpdateManager.install(this, apk) }
             } catch (e: Exception) {

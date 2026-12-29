@@ -169,10 +169,11 @@ object AdbWifiMonitor {
     // 所以定期探測目前顯示的 Port，關閉了就重新掃描；掃不到 Port 時也定期重掃。
     // 已取得有效 Port 時拉長探測間隔以降低背景喚醒耗電。
     private const val WATCHDOG_SEARCH_MS = 15_000L
+    private const val WATCHDOG_SEARCH_MAX_MS = 240_000L
     private const val WATCHDOG_ALIVE_MS = 45_000L
-    private const val RESCAN_MIN_MS = 15_000L
     private const val MULTICAST_WINDOW_MS = 10_000L
-    private var lastRescan = 0L
+    // 一直找不到 Port 時逐次加倍，避免 multicast lock 幾乎常駐
+    private var searchDelay = WATCHDOG_SEARCH_MS
     // 只有曾經成功連上本機 adbd Port，才把「連不上」當成 Port 已失效（避免 SELinux 擋探測時誤判）
     @Volatile private var probeWorks = false
     private val watchdog = object : Runnable {
@@ -181,16 +182,17 @@ object AdbWifiMonitor {
             val enabled = AdbWifi.isEnabled(app) == true
             val hasIp = ip != null
             if (!enabled || !hasIp) {
+                // 不再排下一次：重新開啟或取得 IP 時 startDiscovery() 會重新啟動看門狗
                 stopDiscovery()
-                main.postDelayed(this, WATCHDOG_ALIVE_MS)
                 return
             }
             val cur = port
             if (cur == null) {
-                rescanThrottled()
-                main.postDelayed(this, WATCHDOG_SEARCH_MS)
+                searchDelay = (searchDelay * 2).coerceAtMost(WATCHDOG_SEARCH_MAX_MS)
+                rescan()
                 return
             }
+            searchDelay = WATCHDOG_SEARCH_MS
             main.postDelayed(this, WATCHDOG_ALIVE_MS)
             io.execute {
                 val alive = isLocalPortOpen(cur)
@@ -200,19 +202,11 @@ object AdbWifiMonitor {
                     main.post {
                         // 舊 Port 已關閉：立刻丟掉，避免繼續顯示錯的 Port
                         synchronized(services) { services.values.removeAll { it.port == cur } }
-                        notifyChanged()
-                        rescanThrottled(force = true)
+                        restartDiscovery()
                     }
                 }
             }
         }
-    }
-
-    private fun rescanThrottled(force: Boolean = false) {
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (!force && now - lastRescan < RESCAN_MIN_MS) return
-        lastRescan = now
-        restartDiscovery()
     }
 
     /** 只取本機 IP 最新更新的服務，避免顯示到同網段其他手機或殘留舊 Port */
@@ -256,24 +250,43 @@ object AdbWifiMonitor {
     }
 
     fun restartDiscovery() = main.post {
-        if (refs == 0) return@post
+        searchDelay = WATCHDOG_SEARCH_MS
+        clearServices()
+        rescan()
+    }
+
+    /** 重新掃描但保留已知服務（port 只取本機 IP 的項目，不會顯示到別的網路） */
+    private fun rescan() {
+        if (refs == 0) return
         stopDiscovery()
-        synchronized(services) { services.clear() }
-        synchronized(pairingServices) { pairingServices.clear() }
-        if (AdbWifi.isEnabled(app) == true && ip != null) {
-            startDiscovery()
-        }
+        if (AdbWifi.isEnabled(app) == true && ip != null) startDiscovery()
         notifyChanged()
     }
 
-    private fun notifyChanged() = main.post { listeners.toList().forEach { it() } }
+    private fun clearServices() {
+        synchronized(services) { services.clear() }
+        synchronized(pairingServices) { pairingServices.clear() }
+    }
+
+    // 內容真的有變才通知，避免訊號強度、mDNS 更新等事件一直重畫通知與畫面
+    private var lastShown: List<Any?>? = null
+
+    private fun notifyChanged() = main.post {
+        if (refs == 0) return@post
+        val now = listOf(
+            ssid, ip, port, pairingPort, AdbWifi.isWifiOn(app), AdbWifi.isEnabled(app),
+            AdbWifi.isDevEnabled(app), AdbWifi.isUsbEnabled(app), AdbWifi.isAuthTimeoutDisabled(app),
+        )
+        if (now == lastShown) return@post
+        lastShown = now
+        listeners.toList().forEach { it() }
+    }
 
     private fun start() {
         lastAdbEnabled = AdbWifi.isEnabled(app)
-        registerNetwork()
-        if (lastAdbEnabled == true && ip != null) {
-            startDiscovery()
-        }
+        searchDelay = WATCHDOG_SEARCH_MS
+        lastShown = null // 停止時已清掉 IP，留著舊紀錄會把恢復後的第一次更新誤判成沒變
+        registerNetwork() // 取得 IP 後才開始掃描
         val obs = object : ContentObserver(main) {
             override fun onChange(selfChange: Boolean) {
                 val nowEnabled = AdbWifi.isEnabled(app)
@@ -290,8 +303,7 @@ object AdbWifiMonitor {
                         }, 1500)
                     } else {
                         stopDiscovery()
-                        synchronized(services) { services.clear() }
-                        synchronized(pairingServices) { pairingServices.clear() }
+                        clearServices()
                     }
                 }
                 notifyChanged()
@@ -310,21 +322,24 @@ object AdbWifiMonitor {
         }
         app.registerReceiver(rcv, IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION), Context.RECEIVER_NOT_EXPORTED)
         wifiReceiver = rcv
-        main.removeCallbacks(watchdog)
-        main.postDelayed(watchdog, WATCHDOG_SEARCH_MS)
     }
 
     private fun stop() {
-        main.removeCallbacks(watchdog)
         observer?.let { app.contentResolver.unregisterContentObserver(it) }
         observer = null
         wifiReceiver?.let { runCatching { app.unregisterReceiver(it) } }
         wifiReceiver = null
         stopDiscovery()
         unregisterNetwork()
+        // 停止期間收不到斷線事件，留著舊值下次會顯示錯的 IP
+        wifiNetwork = null
+        ssid = null
+        ip = null
     }
 
     // ---------- Wi-Fi：SSID / IP ----------
+
+    private var wifiNetwork: Network? = null
 
     private fun registerNetwork() {
         if (netCallback != null) return
@@ -332,32 +347,35 @@ object AdbWifiMonitor {
         val cb = object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 val info = caps.transportInfo as? WifiInfo ?: return
-                ssid = info.ssid?.trim('"')?.takeUnless { it.isBlank() || it == "<unknown ssid>" }
+                val newSsid = info.ssid?.trim('"')?.takeUnless { it.isBlank() || it == "<unknown ssid>" }
+                if (newSsid == ssid) return // 訊號強度變化也會進來，名稱沒變就不用處理
+                ssid = newSsid
                 notifyChanged()
             }
 
             override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) {
                 val newIp = lp.linkAddresses.map { it.address }.firstOrNull { it is Inet4Address }?.hostAddress
-                val ipChanged = newIp != ip
+                wifiNetwork = network
+                if (newIp == ip) return
                 ip = newIp
-                if (ipChanged && newIp != null) {
-                    // 切換網路或重新取得 IP 時重啟 mDNS，避免舊網路的解析回呼卡死
-                    restartDiscovery()
-                }
-                notifyChanged()
+                // 切換網路或重新取得 IP 時重啟 mDNS，避免舊網路的解析回呼卡死
+                searchDelay = WATCHDOG_SEARCH_MS
+                rescan()
             }
 
             override fun onLost(network: Network) {
+                // 切換 Wi-Fi 時舊網路可能比新網路晚斷，不能把新網路的 IP 清掉
+                if (network != wifiNetwork) return
+                wifiNetwork = null
                 ssid = null
                 ip = null
-                main.post { stopDiscovery() }
-                synchronized(services) { services.clear() }
-                synchronized(pairingServices) { pairingServices.clear() }
+                stopDiscovery()
+                clearServices()
                 notifyChanged()
             }
         }
         val req = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
-        cm.registerNetworkCallback(req, cb)
+        cm.registerNetworkCallback(req, cb, main)
         netCallback = cb
     }
 
@@ -389,6 +407,7 @@ object AdbWifiMonitor {
         if (discovery != null) return
         val gen = ++discoveryGen
         acquireMulticastWindow()
+        main.postDelayed(watchdog, searchDelay)
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) {}
             override fun onDiscoveryStopped(serviceType: String) {}
@@ -537,6 +556,7 @@ object AdbWifiMonitor {
 
     private fun stopDiscovery() {
         discoveryGen++
+        main.removeCallbacks(watchdog)
         val nsd = app.getSystemService(NsdManager::class.java)
         discovery?.let { runCatching { nsd.stopServiceDiscovery(it) } }
         discovery = null

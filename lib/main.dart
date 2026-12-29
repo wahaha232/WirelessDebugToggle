@@ -45,6 +45,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
   bool _busy = false;
   late final AnimationController _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 1800));
 
+  late final Animation<double> _ringCurve = CurvedAnimation(parent: _pulse, curve: Curves.easeOut);
+  late final Animation<double> _ringScale = Tween(begin: 1.0, end: 1.3).animate(_ringCurve);
+  late final Animation<double> _ringFade = Tween(begin: 0.35, end: 0.0).animate(_ringCurve);
+
   bool? get _enabled => _s['enabled'] as bool?;
   bool? get _devEnabled => _s['devEnabled'] as bool?;
   bool? get _usbEnabled => _s['usbEnabled'] as bool?;
@@ -322,21 +326,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
       child: Stack(
         alignment: Alignment.center,
         children: [
-          // 開啟時的擴散光圈
+          // 開啟時的擴散光圈：獨立圖層，每幀只重畫光圈，不重畫整張卡片
           if (on)
-            AnimatedBuilder(
-              animation: _pulse,
-              builder: (_, _) {
-                final v = Curves.easeOut.transform(_pulse.value);
-                return Container(
-                  width: size * (1 + 0.3 * v),
-                  height: size * (1 + 0.3 * v),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: cs.primary.withValues(alpha: 0.35 * (1 - v)),
+            RepaintBoundary(
+              child: FadeTransition(
+                opacity: _ringFade,
+                child: ScaleTransition(
+                  scale: _ringScale,
+                  child: Container(
+                    width: size,
+                    height: size,
+                    decoration: BoxDecoration(shape: BoxShape.circle, color: cs.primary),
                   ),
-                );
-              },
+                ),
+              ),
             ),
           AnimatedContainer(
             duration: const Duration(milliseconds: 350),
