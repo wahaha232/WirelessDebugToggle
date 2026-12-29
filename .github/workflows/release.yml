@@ -84,7 +84,7 @@ jobs:
 
       - name: 還原固定簽章金鑰（若已設定 Secret）
         env:
-          KEYSTORE_B64: ${{ secrets.WDT_DEBUG_KEYSTORE_B64 }}
+          KEYSTORE_B64: ${{ secrets.WDT_KEYSTORE_520F_B64 }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
             mkdir -p "$HOME/.android"
@@ -93,7 +93,7 @@ jobs:
             echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
             echo "已還原固定簽章金鑰"
           else
-            echo "未設定 WDT_DEBUG_KEYSTORE_B64，使用預設 debug keystore"
+            echo "未設定 WDT_KEYSTORE_520F_B64，使用預設 debug keystore"
           fi
 
       - name: 取得套件與靜態檢查

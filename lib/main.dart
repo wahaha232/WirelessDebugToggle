@@ -42,6 +42,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
   Map<Object?, Object?> _s = const {};
   StreamSubscription<dynamic>? _statusSub;
   bool _resumed = true;
+  bool _pulsed = false;
   bool _busy = false;
   late final AnimationController _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 1800));
 
@@ -111,11 +112,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
 
   void _syncPulse() {
     final shouldRun = _resumed && _enabled == true;
-    if (shouldRun && !_pulse.isAnimating) {
-      _pulse.repeat();
-    } else if (!shouldRun && _pulse.isAnimating) {
-      _pulse.stop();
-    }
+    if (shouldRun == _pulsed) return;
+    _pulsed = shouldRun;
+    // 只播 3 次：動畫不停的話，120Hz 螢幕會每秒重畫整個畫面 120 次，CPU 長期偏高
+    shouldRun ? _pulse.repeat(count: 3) : _pulse.stop();
   }
 
   Future<void> _refresh() async {
@@ -332,7 +332,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
       child: Stack(
         alignment: Alignment.center,
         children: [
-          // 開啟時的擴散光圈：獨立圖層，每幀只重畫光圈，不重畫整張卡片
+          // 開啟時的擴散光圈：播完後完全透明，不再重畫
           if (on)
             RepaintBoundary(
               child: FadeTransition(
