@@ -218,6 +218,10 @@ object AdbWifiMonitor {
             }
         }
 
+    /** 給電腦連線用的 Port：固定 Port 可用時優先，重開機後不會變 */
+    val connectPort: Int?
+        get() = port?.let { if (AdbRelay.running) AdbRelay.PORT else it }
+
     /** 只取本機 IP 最新更新的配對服務 Port（開啟「使用配對碼配對裝置」時出現） */
     val pairingPort: Int?
         get() {
@@ -271,10 +275,10 @@ object AdbWifiMonitor {
     // 內容真的有變才通知，避免訊號強度、mDNS 更新等事件一直重畫通知與畫面
     private var lastShown: List<Any?>? = null
 
-    private fun notifyChanged() = main.post {
+    fun notifyChanged() = main.post {
         if (refs == 0) return@post
         val now = listOf(
-            ssid, ip, port, pairingPort, AdbWifi.isWifiOn(app), AdbWifi.isEnabled(app),
+            ssid, ip, port, connectPort, pairingPort, AdbWifi.isWifiOn(app), AdbWifi.isEnabled(app),
             AdbWifi.isDevEnabled(app), AdbWifi.isUsbEnabled(app), AdbWifi.isAuthTimeoutDisabled(app),
         )
         if (now == lastShown) return@post

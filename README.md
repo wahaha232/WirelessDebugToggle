@@ -10,6 +10,7 @@
 - **控制中心快捷磚**：下拉控制中心點一下就能開關，長按開啟 App
 - **雲端更新**：開啟 App 時自動檢查 GitHub 最新 Release，下載後以 SHA-256 驗證，再交給系統安裝器；也可以在畫面最下方手動「檢查更新」
 - **常駐通知**：狀態列顯示圖示，通知內容是「SSID｜IP:Port」，附「開啟／關閉」和「複製連線指令」按鈕；開機後自動啟動
+- **固定 Port 5555**：開著常駐通知時，電腦一律用 `adb connect 手機IP` 連線，重開機後 Port 改變也不影響（只接受 Wi-Fi 連線，仍需先配對）
 
 ## 系統需求
 
@@ -45,6 +46,7 @@
 |---|---|
 | 開關 | 寫入 `Settings.Global` 的 `adb_wifi_enabled`、`adb_enabled`、`development_settings_enabled`，需要 `WRITE_SECURE_SETTINGS` 權限 |
 | Port | 有些機型（例如 HyperOS 3）沒有提供 `service.adb.tls.port`，所以 App 用 `NsdManager` 掃描 adbd 廣播的 mDNS 服務 `_adb-tls-connect._tcp`，再比對本機 IP 取得 Port |
+| 固定 Port | `AdbRelay` 監聽 5555，原封不動轉給 adbd 當下的 Port；配對與 TLS 加密仍由 adbd 負責 |
 | SSID / IP | `ConnectivityManager.NetworkCallback`（`FLAG_INCLUDE_LOCATION_INFO`） |
 | 即時更新 | `ContentObserver` 監聽系統設定的變更；主畫面、快捷磚、通知三者共用 `AdbWifiMonitor` |
 
@@ -71,4 +73,4 @@ UI 主題使用 [flex_color_scheme](https://pub.dev/packages/flex_color_scheme)�
 
 ## 注意
 
-關閉無線偵錯後，電腦的 adb 連線會中斷。重新開啟後 Port 會改變，但同一台電腦不需要重新配對，直接用新的 `adb connect IP:Port` 連線即可。
+關閉無線偵錯後，電腦的 adb 連線會中斷。重新開啟後 Port 會改變，但同一台電腦不需要重新配對：開著常駐通知就用 `adb connect 手機IP`，沒開則用新的 `adb connect IP:Port`。

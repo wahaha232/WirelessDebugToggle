@@ -45,14 +45,17 @@ class StatusService : Service() {
         )
         startForeground(NOTIF_ID, build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         AdbWifiMonitor.acquire(this, listener)
+        AdbRelay.start(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        AdbRelay.start(this) // 上次綁定失敗時重試
         post() // 通知被滑掉後由 deleteIntent 重新進來，要再貼一次
         return START_STICKY
     }
 
     override fun onDestroy() {
+        AdbRelay.stop()
         AdbWifiMonitor.release(listener)
         super.onDestroy()
     }
@@ -64,7 +67,7 @@ class StatusService : Service() {
     private fun build(): Notification {
         val on = AdbWifi.isEnabled(this) == true
         val ip = AdbWifiMonitor.ip
-        val port = AdbWifiMonitor.port
+        val port = AdbWifiMonitor.connectPort
         val ssid = AdbWifiMonitor.ssid
 
         val text = when {
@@ -134,7 +137,7 @@ class ActionReceiver : BroadcastReceiver() {
             }
             COPY -> {
                 val ip = AdbWifiMonitor.ip
-                val port = AdbWifiMonitor.port
+                val port = AdbWifiMonitor.connectPort
                 if (ip != null && port != null) {
                     val cmd = "adb connect $ip:$port"
                     ctx.getSystemService(ClipboardManager::class.java)

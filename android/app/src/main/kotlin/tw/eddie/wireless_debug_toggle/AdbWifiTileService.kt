@@ -46,7 +46,7 @@ class AdbWifiTileService : TileService() {
         tile.subtitle = when {
             !AdbWifi.canWrite(this) -> "尚未授權"
             !on -> "已關閉"
-            else -> AdbWifiMonitor.port?.let { "${AdbWifiMonitor.ip}:$it" } ?: "搜尋 Port…"
+            else -> AdbWifiMonitor.connectPort?.let { "${AdbWifiMonitor.ip}:$it" } ?: "搜尋 Port…"
         }
         tile.updateTile()
     }

@@ -57,6 +57,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
   String? get _ssid => _s['ssid'] as String?;
   String? get _ip => _s['ip'] as String?;
   int? get _port => _s['port'] as int?;
+  int? get _connectPort => _s['connectPort'] as int?;
   int? get _pairingPort => _s['pairingPort'] as int?;
   bool get _canWrite => _s['canWrite'] == true;
   bool get _hasLocation => _s['hasLocation'] == true;
@@ -237,14 +238,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
   Widget _heroCard(bool on) {
     final cs = Theme.of(context).colorScheme;
     final t = Theme.of(context).textTheme;
-    final addr = (on && _ip != null && _port != null) ? '$_ip:$_port' : null;
+    final addr = (on && _ip != null && _connectPort != null) ? '$_ip:$_connectPort' : null;
     final stateText = switch (_enabled) {
       true => '已開啟',
       false => '已關閉',
       null => '讀取中…',
     };
     final ipLine = _ip ?? (_wifiOn == false ? 'Wi-Fi 已關閉' : '未連線 Wi-Fi');
-    final portLine = !on || _ip == null ? null : 'Port ${_port?.toString() ?? '搜尋中…'}';
+    final fixed = _connectPort != null && _connectPort != _port;
+    final portLine = !on || _ip == null
+        ? null
+        : fixed
+        ? 'Port $_connectPort（固定）'
+        : 'Port ${_port?.toString() ?? '搜尋中…'}';
 
     return Card(
       margin: EdgeInsets.zero,

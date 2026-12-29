@@ -168,6 +168,7 @@ class MainActivity : FlutterActivity() {
             "ssid" to AdbWifiMonitor.ssid,
             "ip" to AdbWifiMonitor.ip,
             "port" to AdbWifiMonitor.port,
+            "connectPort" to AdbWifiMonitor.connectPort,
             "pairingPort" to AdbWifiMonitor.pairingPort,
             "canWrite" to AdbWifi.canWrite(this),
             "hasLocation" to (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED),
