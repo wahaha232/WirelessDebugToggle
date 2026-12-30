@@ -67,6 +67,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
   bool get _notifyOn => _s['notifyOn'] == true;
   bool get _notifyAllowed => _s['notifyAllowed'] == true;
   bool get _autostartBlocked => _s['autostartBlocked'] == true;
+  List<String> get _autoWifi => (_s['autoWifi'] as List<Object?>? ?? const []).cast<String>();
   String? get _version => _s['version'] as String?;
   int? get _updateProgress => _s['updateProgress'] as int?;
 
@@ -194,7 +195,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
             if (_update != null) _updateCard(),
             if (_s.isNotEmpty && !_canWrite) _permissionCard(),
             if (_notifyOn && _notifyAllowed && _hasLocation && !_hasBackgroundLocation)
-              _hintCard(Icons.location_on_outlined, '常駐通知要顯示 Wi-Fi 名稱，請將位置權限設為「一律允許」', 'openAppSettings'),
+              _hintCard(Icons.location_on_outlined, '${_autoWifi.isEmpty ? '常駐通知要顯示 Wi-Fi 名稱' : '重開機後自動開啟要辨識 Wi-Fi 名稱'}，請將位置權限設為「一律允許」', 'openAppSettings'),
             if (_notifyOn && _autostartBlocked)
               _hintCard(
                 Icons.restart_alt_rounded,
@@ -207,6 +208,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
             _pairingCard(on),
             const SizedBox(height: 12),
             _authTimeoutCard(),
+            const SizedBox(height: 12),
+            _autoEnableCard(),
             const SizedBox(height: 12),
             _toggleGrid(),
             const SizedBox(height: 8),
@@ -521,18 +524,56 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
 
   /// 停用 ADB 授權逾時開關卡片（adb_allowed_connection_time = 0）
   Widget _authTimeoutCard() {
+    final disabled = _authTimeoutDisabled;
+    return _switchCard(
+      icon: disabled == true ? Icons.verified_user_rounded : Icons.timer_off_rounded,
+      title: '停用 ADB 授權逾時',
+      subtitle: switch (disabled) {
+        true => '已停用（配對憑證永不過期）',
+        false => '預設 7 天未連線自動撤銷配對',
+        null => '讀取中…',
+      },
+      on: disabled == true,
+      onChanged: _canWrite && !_busy && disabled != null ? (v) => _set('setAuthTimeoutDisabled', v) : null,
+    );
+  }
+
+  /// 重開機後自動開啟：開關只代表「目前連線的 Wi-Fi」，每個 Wi-Fi 分開設定
+  Widget _autoEnableCard() {
+    final ssid = _ssid;
+    final list = _autoWifi;
+    return _switchCard(
+      icon: Icons.restart_alt_rounded,
+      title: '重開機後自動開啟',
+      subtitle: !_notifyOn
+          ? '需先開啟常駐通知'
+          : list.isNotEmpty
+          ? '生效的 Wi-Fi：${list.join('、')}'
+          : ssid == null
+          ? '連上 Wi-Fi 並可讀取名稱後才能設定'
+          : '開啟後只在「$ssid」生效',
+      on: ssid != null && list.contains(ssid),
+      onChanged: _canWrite && !_busy && _notifyOn && ssid != null ? (v) => _set('setAutoEnable', v) : null,
+    );
+  }
+
+  /// 有開關的卡片
+  Widget _switchCard({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required bool on,
+    required ValueChanged<bool>? onChanged,
+  }) {
     final cs = Theme.of(context).colorScheme;
     final t = Theme.of(context).textTheme;
-    final disabled = _authTimeoutDisabled;
-    final on = disabled == true;
-    final interactive = _canWrite && !_busy && disabled != null;
 
     return Card(
       margin: EdgeInsets.zero,
       color: on ? cs.secondaryContainer : null,
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: interactive ? () => _set('setAuthTimeoutDisabled', !on) : null,
+        onTap: onChanged == null ? null : () => onChanged(!on),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
           child: Row(
@@ -545,7 +586,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
                   color: on ? cs.secondary : cs.surfaceContainerHighest,
                 ),
                 child: Icon(
-                  on ? Icons.verified_user_rounded : Icons.timer_off_rounded,
+                  icon,
                   size: 22,
                   color: on ? cs.onSecondary : cs.onSurfaceVariant,
                 ),
@@ -556,7 +597,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '停用 ADB 授權逾時',
+                      title,
                       style: t.titleSmall?.copyWith(
                         fontWeight: FontWeight.w700,
                         color: on ? cs.onSecondaryContainer : cs.onSurface,
@@ -564,11 +605,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      switch (disabled) {
-                        true => '已停用（配對憑證永不過期）',
-                        false => '預設 7 天未連線自動撤銷配對',
-                        null => '讀取中…',
-                      },
+                      subtitle,
                       style: t.bodySmall?.copyWith(
                         color: (on ? cs.onSecondaryContainer : cs.onSurfaceVariant).withValues(alpha: 0.85),
                       ),
@@ -576,10 +613,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
                   ],
                 ),
               ),
-              Switch(
-                value: on,
-                onChanged: interactive ? (v) => _set('setAuthTimeoutDisabled', v) : null,
-              ),
+              Switch(value: on, onChanged: onChanged),
             ],
           ),
         ),

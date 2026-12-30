@@ -65,6 +65,15 @@ class MainActivity : FlutterActivity() {
                             result.error("NO_PERMISSION", e.message, null)
                         }
                     }
+                    "setAutoEnable" -> {
+                        val ssid = AdbWifiMonitor.ssid
+                        if (ssid == null) {
+                            result.error("NO_SSID", "讀不到目前的 Wi-Fi 名稱", null)
+                        } else {
+                            AdbWifi.setAutoWifi(this, ssid, call.argument<Boolean>("on") == true)
+                            result.success(true)
+                        }
+                    }
                     "setNotify" -> {
                         val on = call.argument<Boolean>("on") == true
                         AdbWifi.setNotifyOn(this, on)
@@ -183,6 +192,7 @@ class MainActivity : FlutterActivity() {
             "hasBackgroundLocation" to (checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED),
             "locationOn" to lm.isLocationEnabled,
             "notifyOn" to AdbWifi.isNotifyOn(this),
+            "autoWifi" to AdbWifi.autoWifi(this).sorted(),
             "autostartBlocked" to AdbWifi.isAutostartBlocked(this),
             "notifyAllowed" to nm.areNotificationsEnabled(),
             "version" to UpdateManager.currentVersion(this),

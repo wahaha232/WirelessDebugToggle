@@ -35,6 +35,8 @@ object AdbWifi {
     private const val DEFAULT_AUTH_TIMEOUT_MS = 604_800_000L
     private const val PREFS = "settings"
     private const val PREF_NOTIFY = "notify_enabled"
+    private const val PREF_AUTO_WIFI = "auto_enable_ssids"
+    private const val PREF_BOOT_HANDLED = "auto_enable_boot"
 
     fun isEnabled(ctx: Context): Boolean? = read(ctx, KEY)
     fun isDevEnabled(ctx: Context): Boolean? = read(ctx, DEV_KEY)
@@ -131,6 +133,27 @@ object AdbWifi {
 
     fun autostartSettingsIntent(): Intent =
         Intent("miui.intent.action.OP_AUTO_START").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    // ---------- 重開機後自動開啟（只限使用者指定的 Wi-Fi，預設沒有任何一個） ----------
+
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun autoWifi(ctx: Context): Set<String> = prefs(ctx).getStringSet(PREF_AUTO_WIFI, null).orEmpty()
+
+    fun setAutoWifi(ctx: Context, ssid: String, on: Boolean) {
+        val now = autoWifi(ctx)
+        prefs(ctx).edit().putStringSet(PREF_AUTO_WIFI, if (on) now + ssid else now - ssid).apply()
+        markBootHandled(ctx) // 從下次重開機才生效，不影響目前的開關
+    }
+
+    private fun bootCount(ctx: Context) = Settings.Global.getInt(ctx.contentResolver, Settings.Global.BOOT_COUNT, -1)
+
+    /** 每次開機只處理一次，之後使用者手動關閉就不會再被打開 */
+    fun markBootHandled(ctx: Context) = prefs(ctx).edit().putInt(PREF_BOOT_HANDLED, bootCount(ctx)).apply()
+
+    fun shouldAutoEnable(ctx: Context, ssid: String?): Boolean =
+        ssid != null && ssid in autoWifi(ctx) && isDevEnabled(ctx) == true &&
+            prefs(ctx).getInt(PREF_BOOT_HANDLED, -1) != bootCount(ctx)
 
     fun isNotifyOn(ctx: Context) =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(PREF_NOTIFY, false)
@@ -362,6 +385,28 @@ object AdbWifiMonitor {
 
     private var wifiNetwork: Network? = null
 
+    // 系統開機時會因為還沒連上 Wi-Fi 而關掉無線偵錯；連上指定的 Wi-Fi 後重新打開
+    private const val AUTO_ENABLE_DELAY_MS = 5_000L
+    private const val AUTO_ENABLE_MAX_TRIES = 3
+    private var autoTries = 0
+    private val autoEnable = object : Runnable {
+        override fun run() {
+            if (refs == 0 || ip == null || !AdbWifi.shouldAutoEnable(app, ssid)) return
+            if (AdbWifi.isEnabled(app) == true || autoTries >= AUTO_ENABLE_MAX_TRIES) {
+                AdbWifi.markBootHandled(app)
+                return
+            }
+            autoTries++
+            runCatching { AdbWifi.setEnabled(app, true) }
+            main.postDelayed(this, AUTO_ENABLE_DELAY_MS) // 確認沒有又被系統關掉
+        }
+    }
+
+    private fun scheduleAutoEnable() {
+        main.removeCallbacks(autoEnable)
+        main.postDelayed(autoEnable, AUTO_ENABLE_DELAY_MS)
+    }
+
     private fun registerNetwork() {
         if (netCallback != null) return
         val cm = app.getSystemService(ConnectivityManager::class.java)
@@ -371,6 +416,7 @@ object AdbWifiMonitor {
                 val newSsid = info.ssid?.trim('"')?.takeUnless { it.isBlank() || it == "<unknown ssid>" }
                 if (newSsid == ssid) return // 訊號強度變化也會進來，名稱沒變就不用處理
                 ssid = newSsid
+                scheduleAutoEnable()
                 notifyChanged()
             }
 
@@ -381,6 +427,7 @@ object AdbWifiMonitor {
                 ip = newIp
                 // 切換網路或重新取得 IP 時重啟 mDNS，避免舊網路的解析回呼卡死
                 searchDelay = WATCHDOG_SEARCH_MS
+                scheduleAutoEnable()
                 rescan()
             }
 
