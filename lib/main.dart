@@ -66,6 +66,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
   bool get _locationOn => _s['locationOn'] == true;
   bool get _notifyOn => _s['notifyOn'] == true;
   bool get _notifyAllowed => _s['notifyAllowed'] == true;
+  bool get _autostartBlocked => _s['autostartBlocked'] == true;
   String? get _version => _s['version'] as String?;
   int? get _updateProgress => _s['updateProgress'] as int?;
 
@@ -192,7 +193,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
             _header(),
             if (_update != null) _updateCard(),
             if (_s.isNotEmpty && !_canWrite) _permissionCard(),
-            if (_notifyOn && _notifyAllowed && _hasLocation && !_hasBackgroundLocation) _bgLocationCard(),
+            if (_notifyOn && _notifyAllowed && _hasLocation && !_hasBackgroundLocation)
+              _hintCard(Icons.location_on_outlined, '常駐通知要顯示 Wi-Fi 名稱，請將位置權限設為「一律允許」', 'openAppSettings'),
+            if (_notifyOn && _autostartBlocked)
+              _hintCard(
+                Icons.restart_alt_rounded,
+                '「自啟動」未開啟：重開機後常駐通知和固定 Port 不會自動恢復，請在清單中開啟「無線偵錯」',
+                'openAutostartSettings',
+              ),
             const SizedBox(height: 12),
             _heroCard(on),
             const SizedBox(height: 12),
@@ -736,7 +744,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
     return '讀取中…';
   }
 
-  Widget _bgLocationCard() {
+  /// 提醒卡片：說明＋「前往設定」
+  Widget _hintCard(IconData icon, String text, String method) {
     final cs = Theme.of(context).colorScheme;
     final t = Theme.of(context).textTheme;
     return Card(
@@ -746,18 +755,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Single
         padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
         child: Row(
           children: [
-            Icon(Icons.location_on_outlined, color: cs.onSecondaryContainer),
+            Icon(icon, color: cs.onSecondaryContainer),
             const SizedBox(width: 10),
             Expanded(
-              child: Text(
-                '常駐通知要顯示 Wi-Fi 名稱，請將位置權限設為「一律允許」',
-                style: t.bodySmall?.copyWith(color: cs.onSecondaryContainer),
-              ),
+              child: Text(text, style: t.bodySmall?.copyWith(color: cs.onSecondaryContainer)),
             ),
             TextButton(
               onPressed: () {
                 HapticFeedback.selectionClick();
-                _ch.invokeMethod('openAppSettings');
+                _ch.invokeMethod(method);
               },
               child: const Text('前往設定'),
             ),

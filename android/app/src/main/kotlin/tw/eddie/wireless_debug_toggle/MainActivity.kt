@@ -119,17 +119,25 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                     }
                     "openAppSettings" -> {
-                        runCatching {
-                            startActivity(
-                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            )
-                        }
+                        openAppSettings()
+                        result.success(null)
+                    }
+                    "openAutostartSettings" -> {
+                        runCatching { startActivity(AdbWifi.autostartSettingsIntent()) }.onFailure { openAppSettings() }
                         result.success(null)
                     }
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun openAppSettings() {
+        runCatching {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
     }
 
     override fun onResume() {
@@ -175,6 +183,7 @@ class MainActivity : FlutterActivity() {
             "hasBackgroundLocation" to (checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED),
             "locationOn" to lm.isLocationEnabled,
             "notifyOn" to AdbWifi.isNotifyOn(this),
+            "autostartBlocked" to AdbWifi.isAutostartBlocked(this),
             "notifyAllowed" to nm.areNotificationsEnabled(),
             "version" to UpdateManager.currentVersion(this),
             "updateProgress" to updateProgress,

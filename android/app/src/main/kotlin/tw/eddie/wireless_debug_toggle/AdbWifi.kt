@@ -1,6 +1,7 @@
 package tw.eddie.wireless_debug_toggle
 
 import android.Manifest
+import android.app.AppOpsManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -114,6 +115,22 @@ object AdbWifi {
             putExtra(":settings:fragment_args_key", "toggle_adb_wireless")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
+
+    /**
+     * 小米／HyperOS 的「自啟動」是否被關閉。系統沒有公開 API，只能讀 MIUI 自訂的 AppOp 10008；
+     * 其他廠牌或讀不到時一律回傳 false，寧可不提醒也不誤報。
+     */
+    fun isAutostartBlocked(ctx: Context): Boolean = Build.MANUFACTURER.equals("Xiaomi", true) && try {
+        AppOpsManager::class.java
+            .getMethod("checkOpNoThrow", Int::class.java, Int::class.java, String::class.java)
+            .invoke(ctx.getSystemService(AppOpsManager::class.java), 10008, android.os.Process.myUid(), ctx.packageName) ==
+            AppOpsManager.MODE_IGNORED
+    } catch (_: Exception) {
+        false
+    }
+
+    fun autostartSettingsIntent(): Intent =
+        Intent("miui.intent.action.OP_AUTO_START").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     fun isNotifyOn(ctx: Context) =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(PREF_NOTIFY, false)
