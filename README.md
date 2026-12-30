@@ -46,7 +46,7 @@
 | 項目 | 做法 |
 |---|---|
 | 開關 | 寫入 `Settings.Global` 的 `adb_wifi_enabled`、`adb_enabled`、`development_settings_enabled`，需要 `WRITE_SECURE_SETTINGS` 權限 |
-| Port | 有些機型（例如 HyperOS 3）沒有提供 `service.adb.tls.port`，所以 App 用 `NsdManager` 掃描 adbd 廣播的 mDNS 服務 `_adb-tls-connect._tcp`，再比對本機 IP 取得 Port |
+| Port | 有些機型（例如 HyperOS 3）沒有提供 `service.adb.tls.port`，所以 App 用 `NsdManager` 掃描 adbd 廣播的 mDNS 服務 `_adb-tls-connect._tcp`，再比對本機 IP 取得 Port；3 秒內沒找到就掃描本機 Port，以 adb 握手的 `STLS` 回應辨識 |
 | 固定 Port | `AdbRelay` 監聽 5555，原封不動轉給 adbd 當下的 Port；配對與 TLS 加密仍由 adbd 負責 |
 | SSID / IP | `ConnectivityManager.NetworkCallback`（`FLAG_INCLUDE_LOCATION_INFO`） |
 | 即時更新 | `ContentObserver` 監聽系統設定的變更；主畫面、快捷磚、通知三者共用 `AdbWifiMonitor` |

@@ -152,6 +152,8 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         AdbWifiMonitor.acquire(this, listener)
+        // 開機時在背景註冊會讀不到 Wi-Fi 名稱，回到前景要重新註冊才拿得到
+        if (AdbWifiMonitor.ssid == null) AdbWifiMonitor.reregisterNetwork()
         // 服務可能被系統清掉，回到 App 時補啟動
         if (AdbWifi.isNotifyOn(this)) StatusService.start(this)
         pushStatus()

@@ -24,7 +24,10 @@ import android.provider.Settings
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.Executors
+import kotlin.concurrent.thread
 
 /** 讀寫開發者模式／無線偵錯的系統設定 */
 object AdbWifi {
@@ -476,6 +479,7 @@ object AdbWifiMonitor {
         val gen = ++discoveryGen
         acquireMulticastWindow()
         main.postDelayed(watchdog, searchDelay)
+        main.postDelayed(localScan, LOCAL_SCAN_DELAY_MS)
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) {}
             override fun onDiscoveryStopped(serviceType: String) {}
@@ -564,6 +568,51 @@ object AdbWifiMonitor {
         runCatching { nsd.discoverServices(PAIRING_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, pListener) }
     }
 
+    // 備援：重開機後 mDNS 可能一直沒有回應（HyperOS 實測），改為直接掃描本機 Port
+    private const val LOCAL_SCAN_DELAY_MS = 3_000L
+    private const val LOCAL_SCAN_NAME = "local-scan"
+    private val LOCAL_PORTS = 32768..60999 // 系統的動態 Port 範圍，adbd 的 Port 由此分配
+    private var scanning = false
+    private val localScan = Runnable {
+        val myIp = ip
+        if (scanning || refs == 0 || myIp == null || port != null) return@Runnable
+        scanning = true
+        val gen = discoveryGen
+        thread(name = "adb-port-scan", isDaemon = true) {
+            val found = LOCAL_PORTS.firstOrNull { isAdbTlsPort(it) }
+            main.post {
+                scanning = false
+                if (found == null || gen != discoveryGen || port != null) return@post
+                synchronized(services) {
+                    services[LOCAL_SCAN_NAME] =
+                        ServiceEntry(myIp, found, android.os.SystemClock.elapsedRealtime())
+                }
+                notifyChanged()
+            }
+        }
+    }
+
+    /** 送出 adb 的 CNXN 握手；無線偵錯的 Port 會回 STLS（要求 TLS），其他程式不會 */
+    private fun isAdbTlsPort(port: Int): Boolean = try {
+        Socket().use { s ->
+            s.connect(InetSocketAddress("127.0.0.1", port), 200)
+            s.soTimeout = 500
+            val data = "host::\u0000".toByteArray()
+            val cnxn = 0x4e584e43
+            s.getOutputStream().write(
+                ByteBuffer.allocate(24 + data.size).order(ByteOrder.LITTLE_ENDIAN)
+                    .putInt(cnxn).putInt(0x01000001).putInt(0x100000)
+                    .putInt(data.size).putInt(data.sumOf { it.toInt() }).putInt(cnxn.inv())
+                    .put(data).array()
+            )
+            val reply = ByteArray(4)
+            java.io.DataInputStream(s.getInputStream()).readFully(reply)
+            String(reply, Charsets.US_ASCII) == "STLS"
+        }
+    } catch (_: Exception) {
+        false
+    }
+
     private fun isLocalPortOpen(port: Int): Boolean = try {
         Socket().use { s ->
             s.connect(InetSocketAddress("127.0.0.1", port), 350)
@@ -625,6 +674,7 @@ object AdbWifiMonitor {
     private fun stopDiscovery() {
         discoveryGen++
         main.removeCallbacks(watchdog)
+        main.removeCallbacks(localScan)
         val nsd = app.getSystemService(NsdManager::class.java)
         discovery?.let { runCatching { nsd.stopServiceDiscovery(it) } }
         discovery = null
